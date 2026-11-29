@@ -4,8 +4,8 @@
 SP=$1; D=$2
 S="scp -q "
 $S $D/v.ptx $D/v.names ~/microc/sass/exp/px/vrun.c root@POD_IP:/root/px/ || exit 1
-$SP/pod "export PATH=/usr/local/cuda/bin:\$PATH; cd /root/px && ptxas -arch=sm_120a -O3 -o v.O3.cubin v.ptx 2>&1 | head -5; gcc -O1 -w -I/usr/local/cuda/include -o vrun vrun.c -lcuda" || exit 1
-$S root@POD_IP:/root/px/v.O3.cubin $D/ || exit 1
+$SP/pod "export PATH=/usr/local/cuda/bin:\$PATH; cd /root/px && rm -f v.O3.cubin; ptxas -arch=sm_120a -O3 -o v.O3.cubin v.ptx 2>&1 | head -5; gcc -O1 -w -I/usr/local/cuda/include -o vrun vrun.c -lcuda" || exit 1
+rm -f $D/v.O3.cubin; $S root@POD_IP:/root/px/v.O3.cubin $D/ || { echo "ptxas made no cubin"; exit 1; }
 $SP/px/pxtool cc $D/v.O3.cubin $D/v.ptx $D/v.ours.cubin > $D/v.cc.log || { tail -3 $D/v.cc.log; exit 1; }
 tail -1 $D/v.cc.log
 $S $D/v.ours.cubin root@POD_IP:/root/px/ || exit 1
