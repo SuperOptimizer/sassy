@@ -20,3 +20,4 @@ test(name = "pxasm", cmd = ["sh", "tests/pxasm.sh"], data = DATA, env = {"CC": C
 test(name = "pxreduce", cmd = ["sh", "tests/pxreduce.sh"], data = DATA, env = {"CC": CC})
 test(name = "pxstale", cmd = ["sh", "tests/pxstale.sh"], data = DATA, env = {"CC": CC})
 test(name = "pxhazard", cmd = ["sh", "tests/pxhazard.sh"], data = DATA, env = {"CC": CC})
+test(name = "golden", cmd = ["sh", "tests/golden.sh"], data = DATA, env = {"CC": CC})
