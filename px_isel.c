@@ -12435,6 +12435,105 @@ static void cl_iadd3(struct px_mfunc *o)
     free(nrd);
 }
 
+/* What follows cleanup's steps: the order (cl_reorder, the only step that px_isel_nols, px_isel_lsrmax, px_isel_loopm0
+   and px_isel_schedv change) and what is done again after it. */
+static void cleanup_tail(struct px_mfunc *o, struct cl *c)
+{
+    cl_reorder(o, c);
+    free(c->ub);
+    cl_layout(o); /* (again: for what the steps between have left) */
+    cl_coalesce(o);
+    cl_cp64(o);
+    cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
+    cl_brnext(o); /* (again: an arm the rounds emptied) */
+}
+
+/* The function as cleanup leaves it before the order (pre_save), kept while px_isel_keep is on: px_compile selects a
+   kernel in order 3 and in the list order, and both are the same up to cl_reorder - the second takes a copy of the
+   first and goes on from there (px_isel's selection and cleanup were two thirds of own SASS's time, twice per kernel;
+   the code as before). Kept for the module, function and switches it was made with (pre_flags). */
+#define PRE_NFL 9
+static struct {
+    struct px_mfunc *o;
+    int *ub, nu, w;
+    const struct px_module *m;
+    const struct px_func *f;
+    int fl[PRE_NFL];
+} pre;
+static int pre_depth;
+static void pre_flags(int *v)
+{
+    v[0] = px_isel_nopweb, v[1] = px_isel_noweb, v[2] = px_isel_noldhoist, v[3] = px_isel_nopack, v[4] = px_isel_safe;
+    v[5] = px_isel_reach, v[6] = px_isel_nocoal, v[7] = px_env_gen, v[8] = sass_sm;
+}
+static struct px_mfunc *mf_dup(const struct px_mfunc *a)
+{
+    struct px_mfunc *o = (struct px_mfunc *)malloc(sizeof *o);
+    *o = *a;
+    o->i = (struct px_minsn *)malloc(((size_t)a->ni + 16) * sizeof *o->i);
+    memcpy(o->i, a->i, (size_t)a->ni * sizeof *o->i);
+    o->vkind = (unsigned char *)calloc((size_t)a->nv + 16, 1);
+    memcpy(o->vkind, a->vkind, (size_t)a->nv);
+    o->pack = 0;
+    if (a->pack) {
+        o->pack = (struct px_pack *)malloc(((size_t)a->npack + 1) * sizeof *o->pack);
+        memcpy(o->pack, a->pack, (size_t)a->npack * sizeof *o->pack);
+    }
+    o->phys = 0;
+    if (a->phys) {
+        o->phys = (int *)malloc(((size_t)a->nv + 16) * sizeof(int));
+        memcpy(o->phys, a->phys, (size_t)a->nv * sizeof(int));
+    }
+    return o;
+}
+static void pre_drop(void)
+{
+    if (pre.o)
+        px_mfree(pre.o);
+    free(pre.ub);
+    memset(&pre, 0, sizeof pre);
+}
+void px_isel_keep(int on)
+{
+    pre_depth += on ? 1 : -1;
+    if (pre_depth <= 0) {
+        pre_depth = 0;
+        pre_drop();
+    }
+}
+static const struct px_module *pre_m;
+static void pre_save(const struct px_mfunc *o, const struct cl *c)
+{
+    if (!pre_depth || getenv("PX_NOPRE"))
+        return;
+    pre_drop();
+    pre.o = mf_dup(o);
+    pre.ub = (int *)malloc(((size_t)o->nv + 1) * sizeof(int));
+    memcpy(pre.ub, c->ub, ((size_t)o->nv + 1) * sizeof(int));
+    pre.nu = c->nu, pre.w = c->w;
+    pre.m = pre_m;
+    pre.f = o->f;
+    pre_flags(pre.fl);
+}
+static struct px_mfunc *pre_take(const struct px_module *m, const struct px_func *f)
+{
+    int fl[PRE_NFL];
+    struct px_mfunc *o;
+    struct cl c;
+    if (!pre_depth || !pre.o || pre.m != m || pre.f != f)
+        return 0;
+    pre_flags(fl);
+    if (memcmp(fl, pre.fl, sizeof fl))
+        return 0;
+    o = mf_dup(pre.o);
+    c.o = o;
+    c.ub = (int *)malloc(((size_t)o->nv + 1) * sizeof(int));
+    memcpy(c.ub, pre.ub, ((size_t)o->nv + 1) * sizeof(int));
+    c.nu = pre.nu, c.w = pre.w;
+    cleanup_tail(o, &c);
+    return o;
+}
+
 static void cleanup(struct px_mfunc *o)
 {
     int navmax = getenv("PX_CSEWIN") ? atoi(getenv("PX_CSEWIN")) : 200;
@@ -13155,7 +13254,7 @@ static void cleanup(struct px_mfunc *o)
             c.w = (c.nu + 31) / 32 + 1;
         }
     }
-    cl_reorder(o, &c);
+    pre_save(o, &c);
     free(gone);
     free(plc);
     free(refs);
@@ -13164,12 +13263,7 @@ static void cleanup(struct px_mfunc *o)
     free(first);
     free(cp);
     free(blk);
-    free(c.ub);
-    cl_layout(o); /* (again: for what the steps between have left) */
-    cl_coalesce(o);
-    cl_cp64(o);
-    cl_packcp(o); /* (again: the copies cl_gvn's work leaves are there now) */
-    cl_brnext(o); /* (again: an arm the rounds emptied) */
+    cleanup_tail(o, &c);
 }
 
 /* A register that holds zero, written once by "MOV r, RZ" without a guard, is the zero register where a plain
@@ -13397,6 +13491,12 @@ struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, con
     long tot;
     px_isel_forget();
     px_isel_lsused = 0;
+    {
+        struct px_mfunc *o = pre_take(m, f);
+        if (o)
+            return o;
+    }
+    pre_m = m;
     memset(&s, 0, sizeof s);
     s.selmax = getenv("PX_NOSELUR") ? 0 : 12;
     s.m = m;

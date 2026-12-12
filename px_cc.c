@@ -157,22 +157,37 @@ static int px_codelocal(const struct px_code *c)
 }
 
 static int px_compile1p(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
+/* (px_pickcost of the code px_compile1p kept: px_compile1 weighs it again where it has frame operations) */
+static const void *k1_in;
+static int k1_n;
+static const struct px_func *k1_f;
+static double k1_cost;
 
 /* Where what px_compile1p made reads or writes the frame, the kernel is made in the PTX's order (PX_SCHEDV=0) and
    in order 1 as well, and the one px_pickcost weighs least is kept: the orders that move loads up (3) or schedule
    lists (4) keep more alive at once. winding's Winograd bf16 dconv q44b6c1415ef18e5a: order 4 126 registers and
    131 loads / 71 stores of the frame, order 0 102 and none (ptxas 128, 15 loads); its bf16 dgrad 116 loads in
    order 4, 3 in order 1. PX_NOSVTRY: not; not under PX_SCHEDV. */
+static int px_compile1k(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err);
 static int px_compile1(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
+{
+    int r;
+    px_isel_keep(1);
+    r = px_compile1k(m, f, out, err);
+    px_isel_keep(0);
+    return r;
+}
+static int px_compile1k(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c2;
     const char *e2 = 0;
     int r, r2, sv, nl, ldl, s2r;
     double k1, k2, wfr;
+    k1_in = 0;
     r = px_compile1p(m, f, out, err);
     if (!r || getenv("PX_SCHEDV") || getenv("PX_NOSVTRY") || !(nl = px_codelocal(out)))
         return r;
-    k1 = px_pickcost(f, out);
+    k1 = k1_in && k1_in == (const void *)out->in && k1_n == out->n && k1_f == f ? k1_cost : px_pickcost(f, out);
     ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr; /* (what the callers ask of the one kept) */
     for (sv = 0; sv <= 1; sv++) {
         px_cc_forcesv = sv;
@@ -242,10 +257,15 @@ static int px_compile1p(const struct px_module *m, const struct px_func *f, stru
     r3 = px_compile1c(m, f, &c3, &err3);
     px_cc_force3 = 0;
     p3_drop();
+    k1_in = 0;
     if (!r3)
         return r;
-    s4 = px_stallsum(out);
-    s3 = px_stallsum(&c3);
+    /* (the stall sums only where they are read: each schedules the code once more, as px_pickcost does) */
+    s4 = s3 = 0;
+    if (getenv("PX_PICKOLD") || getenv("PX_LSLOG")) {
+        s4 = px_stallsum(out);
+        s3 = px_stallsum(&c3);
+    }
     k4 = px_pickcost(f, out);
     k3 = px_pickcost(f, &c3);
     if (getenv("PX_LSLOG"))
@@ -258,8 +278,11 @@ static int px_compile1p(const struct px_module *m, const struct px_func *f, stru
                         "order is used; fix: nothing in the source - the scheduler's own weighing (own SASS)", s4, s3);
         px_code_free(out);
         *out = c3;
-    } else
+        k1_in = out->in, k1_n = out->n, k1_f = f, k1_cost = k3;
+    } else {
         px_code_free(&c3);
+        k1_in = out->in, k1_n = out->n, k1_f = f, k1_cost = k4;
+    }
     return r;
 }
 
