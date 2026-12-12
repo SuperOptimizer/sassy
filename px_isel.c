@@ -12443,6 +12443,7 @@ static void cleanup(struct px_mfunc *o)
     int *blk, *first, *last, *lab2blk, *cp, *act, nact = 0, *refs;
     unsigned *in, *out, *live;
     unsigned char *gone;
+    signed char *plc = 0; /* plain() of each instruction in the liveness rounds, -1 not yet asked */
     if (getenv("PX_NOOPT") || ni < 2)
         return;
     if (navmax > CL_NAV)
@@ -12684,7 +12685,8 @@ static void cleanup(struct px_mfunc *o)
 #define CL_STEP(del) \
     for (i = last[b]; i >= first[b]; i--) { \
         struct px_minsn *mi = &o->i[i]; \
-        int pl = plain(mi), u0, n, use, def, u, dead = (pl || cl_cmp64(mi)) && mi->nop > 0, any = 0; \
+        int pl = (del) == 0 ? (plc[i] >= 0 ? plc[i] : (plc[i] = (signed char)plain(mi))) : plain(mi), u0, n, use, def, u; \
+        int dead = (del) == 1 && (pl || cl_cmp64(mi)) && mi->nop > 0, any = 0; \
         if ((del) == 2) { \
             /* (a write of one half of a register of two, the other half not read after as it is: the \
                register's value begins here, nothing of the old one is kept. And the other way: where the \
@@ -12750,6 +12752,10 @@ static void cleanup(struct px_mfunc *o)
             live[u >> 5] |= 1u << (u & 31); \
         } \
     }
+        /* (plain() of each instruction, kept while the liveness goes round: nothing is changed there - it was a twentieth
+           of own SASS's time, every instruction asked again in every round) */
+        plc = (signed char *)realloc(plc, (size_t)ni + 1);
+        memset(plc, -1, (size_t)ni + 1);
         do {
             ch = 0;
             for (b = nb; b-- > 0;) {
@@ -13151,6 +13157,7 @@ static void cleanup(struct px_mfunc *o)
     }
     cl_reorder(o, &c);
     free(gone);
+    free(plc);
     free(refs);
     free(in);
     free(lab2blk);
