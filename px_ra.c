@@ -1375,7 +1375,8 @@ static int ra_try(struct px_mfunc *o, const char **err, const unsigned char *nos
             /* (the mask where the stretches are many for the words they span; else the stretches one by one) */
             if (kind != PX_R_PRED && sct[v] > 1 && ((g2[sct[v] - 1].e >> 6) - (g2[0].s >> 6)) < 4 * sct[v])
                 vnw = vm_make(vm, g2, sct[v], &vw0);
-#define VBUSY(r_) (vnw ? vm_any(OCC(r_), vm, vw0, vnw) : sg_any(OCC(r_), g2, sct[v]))
+/* (the bit where v begins first: a register taken there is taken - the most common answer, without the whole test) */
+#define VBUSY(r_) ((OCC(r_)[g2[0].s >> 6] >> (g2[0].s & 63) & 1) || (vnw ? vm_any(OCC(r_), vm, vw0, vnw) : sg_any(OCC(r_), g2, sct[v])))
             if (kind == PX_R_PRED) {
                 for (j = 0; j < NPRED_USE && r < 0; j++)
                     if (!sg_any(OCC(nreg + j), g2, sct[v]))

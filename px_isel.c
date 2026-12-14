@@ -5007,8 +5007,9 @@ static int plain(const struct px_minsn *mi)
     }
     if (byl[m[0] - 'A'][n] < 0)
         return 0;
-    for (p = mi->text; *p; p++)
-        if (*p == '%' || *p == '[' || (*p == 'U' && p[1] == 'R' && p[2] >= '0' && p[2] <= '9'))
+    /* (strpbrk, not a loop of three tests on every character) */
+    for (p = mi->text; (p = strpbrk(p, "%[U")) != 0; p++)
+        if (*p != 'U' || (p[1] == 'R' && p[2] >= '0' && p[2] <= '9'))
             return 0;
     if (!plain_wide && (strstr(m, "WIDE") || (strstr(m, "64") && strncmp(m, "SHF.", 4))))
         return 0;
