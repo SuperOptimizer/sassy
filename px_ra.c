@@ -5056,6 +5056,79 @@ int px_ra(struct px_mfunc *o, const char **err)
         if (e->hash == h && e->in.n == in.n && !memcmp(e->in.b, in.b, in.n)) {
             const unsigned char *p = e->out.b;
             free(in.b);
+            if (getenv("PX_RAMEMOCHECK")) {
+                /* (PX_RAMEMOCHECK=1: made afresh as well and compared with what is kept - the instructions, kinds, nv, nlab,
+                   frame, nregs, phys, the result and the error: abort where they differ) */
+                struct mm_buf o2;
+                const char *l2 = mark;
+                int r2 = px_ra0(o, &l2), hp2 = o->phys != 0, same;
+                memset(&o2, 0, sizeof o2);
+                mm_put(&o2, &o->ni, sizeof o->ni);
+                mm_put(&o2, &o->nv, sizeof o->nv);
+                mm_put(&o2, &o->nlab, sizeof o->nlab);
+                mm_put(&o2, &o->frame, sizeof o->frame);
+                mm_put(&o2, &o->nregs, sizeof o->nregs);
+                mm_insns(&o2, o->i, o->ni);
+                mm_put(&o2, o->vkind, (size_t)o->nv);
+                mm_put(&o2, &hp2, sizeof hp2);
+                if (hp2)
+                    mm_put(&o2, o->phys, (size_t)o->nv * sizeof(int));
+                same = r2 == e->r && o2.n == e->out.n && !memcmp(o2.b, e->out.b, o2.n) && (l2 != mark) == e->errset &&
+                       (l2 == mark || (!l2 && !e->errtext) || (l2 && e->errtext && !strcmp(l2, e->errtext)));
+                free(o2.b);
+                if (!same) {
+                    fprintf(stderr, "px_ra memo: %s: the kept answer differs from a fresh one (result %d / %d, %lu / %lu bytes)\n",
+                            o->f ? o->f->name : "?", e->r, r2, (unsigned long)e->out.n, (unsigned long)o2.n);
+                    if (getenv("PX_RAMEMOCHECKLOG")) {
+                        /* (where: the first instruction that differs, or the first register's place) */
+                        int ni2, nv2, nl2, nr2, q2, hk;
+                        long fr2;
+                        const unsigned char *pk = e->out.b;
+                        struct px_minsn *ki;
+                        pk = mm_get(pk, &ni2, sizeof ni2), pk = mm_get(pk, &nv2, sizeof nv2), pk = mm_get(pk, &nl2, sizeof nl2);
+                        pk = mm_get(pk, &fr2, sizeof fr2), pk = mm_get(pk, &nr2, sizeof nr2);
+                        fprintf(stderr, "  kept ni %d nv %d nlab %d frame %ld nregs %d; fresh %d %d %d %ld %d\n", ni2, nv2, nl2, fr2, nr2, o->ni, o->nv, o->nlab, o->frame, o->nregs);
+                        ki = (struct px_minsn *)malloc(((size_t)ni2 + 1) * sizeof *ki);
+                        pk = mm_getinsns(pk, ki, ni2);
+                        for (q2 = 0; q2 < ni2 && q2 < o->ni; q2++) {
+                            struct mm_buf b1, b2;
+                            memset(&b1, 0, sizeof b1), memset(&b2, 0, sizeof b2);
+                            mm_insns(&b1, &ki[q2], 1), mm_insns(&b2, &o->i[q2], 1);
+                            if (b1.n != b2.n || memcmp(b1.b, b2.b, b1.n)) {
+                                fprintf(stderr, "  instruction %d: kept '%s' g%d l%d t%d s%d nop %d | fresh '%s' g%d l%d t%d s%d nop %d\n", q2, ki[q2].text, ki[q2].guard, ki[q2].label,
+                                        ki[q2].target, ki[q2].stmt, ki[q2].nop, o->i[q2].text, o->i[q2].guard, o->i[q2].label, o->i[q2].target, o->i[q2].stmt, o->i[q2].nop);
+                                free(b1.b), free(b2.b);
+                                break;
+                            }
+                            free(b1.b), free(b2.b);
+                        }
+                        if (q2 == ni2 || q2 == o->ni) {
+                            int *ph = 0;
+                            unsigned char *vk = (unsigned char *)malloc((size_t)nv2 + 1);
+                            pk = mm_get(pk, vk, (size_t)nv2);
+                            pk = mm_get(pk, &hk, sizeof hk);
+                            for (q2 = 0; q2 < nv2 && q2 < o->nv; q2++)
+                                if (vk[q2] != o->vkind[q2]) {
+                                    fprintf(stderr, "  vkind %d: %d | %d\n", q2, vk[q2], o->vkind[q2]);
+                                    break;
+                                }
+                            if (hk) {
+                                ph = (int *)malloc(((size_t)nv2 + 1) * sizeof(int));
+                                mm_get(pk, ph, (size_t)nv2 * sizeof(int));
+                                for (q2 = 0; q2 < nv2 && q2 < o->nv && o->phys; q2++)
+                                    if (ph[q2] != o->phys[q2]) {
+                                        fprintf(stderr, "  phys v%d: %d | %d (nv %d)\n", q2, ph[q2], o->phys[q2], nv2);
+                                        break;
+                                    }
+                            }
+                            free(ph), free(vk);
+                        }
+                        free(ki);
+                    }
+                    abort();
+                }
+                fprintf(stderr, "px_ra memo: %s: hit checked\n", o->f ? o->f->name : "?");
+            }
             free(o->i);
             p = mm_get(p, &o->ni, sizeof o->ni);
             p = mm_get(p, &o->nv, sizeof o->nv);
@@ -5071,7 +5144,7 @@ int px_ra(struct px_mfunc *o, const char **err)
             o->phys = 0;
             if (hasph) {
                 o->phys = (int *)malloc(((size_t)o->nv + 1) * sizeof(int));
-                mm_get(p, o->phys, ((size_t)o->nv + 1) * sizeof(int));
+                mm_get(p, o->phys, (size_t)o->nv * sizeof(int));
             }
             if (e->errset) {
                 if (e->errtext) {
@@ -5097,7 +5170,7 @@ int px_ra(struct px_mfunc *o, const char **err)
     mm_put(&out, o->vkind, (size_t)o->nv);
     mm_put(&out, &hasph, sizeof hasph);
     if (hasph)
-        mm_put(&out, o->phys, ((size_t)o->nv + 1) * sizeof(int));
+        mm_put(&out, o->phys, (size_t)o->nv * sizeof(int)); /* (phys[nv] is never written) */
     /* (not kept where the error is longer than the copy's buffer, or past 64 MB for the function) */
     if ((le != mark && le && strlen(le) >= sizeof errcopy) || mm_bytes + in.n + out.n > ((size_t)64 << 20)) {
         free(in.b), free(out.b);
