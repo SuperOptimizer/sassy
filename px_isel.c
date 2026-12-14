@@ -164,6 +164,7 @@ static int ls_margin(const struct px_func *f)
 int px_isel_nols;   /* the list scheduler (PX_SCHEDV=4) is not used: its order did not fit the registers */
 int px_isel_loopm0 = 1; /* 1: no list order margin in loops (2e525cf); 0: as elsewhere (px_compile, where that spilled) */
 int px_isel_lsrmax; /* >0: the list scheduler keeps at most this many alive (px_compile: occupancy) */
+int px_isel_lscut;
 int px_isel_lsused; /* it was used for a stretch of the last function selected */
 int px_isel_noweb;
 long (*px_isel_cplace)(const char *name);
@@ -7528,6 +7529,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 rlim = px_isel_lsrmax - lm;
             if (px_isel_noldhoist)
                 rlim -= rlim / 4;
+            rlim -= px_isel_lscut;
             for (k = 0; k < c->nu; k++)
                 liveo[c->nu + 1 + k] = (unsigned char)(fdef[k] < a);
             /* (nor one that keeps more predicates alive than its limit: they cannot go to the frame, and one such stretch
