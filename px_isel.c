@@ -12452,7 +12452,7 @@ static void cleanup_tail(struct px_mfunc *o, struct cl *c)
    kernel in order 3 and in the list order, and both are the same up to cl_reorder - the second takes a copy of the
    first and goes on from there (px_isel's selection and cleanup were two thirds of own SASS's time, twice per kernel;
    the code as before). Kept for the module, function and switches it was made with (pre_flags). */
-#define PRE_NFL 9
+#define PRE_NFL 11
 static struct {
     struct px_mfunc *o;
     int *ub, nu, w;
@@ -12461,10 +12461,13 @@ static struct {
     int fl[PRE_NFL];
 } pre;
 static int pre_depth;
-static void pre_flags(int *v)
+static void pre_flags(int *v, const struct px_func *f)
 {
     v[0] = px_isel_nopweb, v[1] = px_isel_noweb, v[2] = px_isel_noldhoist, v[3] = px_isel_nopack, v[4] = px_isel_safe;
     v[5] = px_isel_reach, v[6] = px_isel_nocoal, v[7] = px_env_gen, v[8] = sass_sm;
+    /* (cl_sinkinv, before the order, asks px_ra_limit, which reads these two: px_compile1c tries without
+       .minnctapersm, and px_cc's tries set a limit of their own) */
+    v[9] = f->minnctapersm ? px_ra_nomincta : 0, v[10] = getenv("PX_LS_TIGHT") ? px_ra_maxreg : 0;
 }
 static struct px_mfunc *mf_dup(const struct px_mfunc *a)
 {
@@ -12513,7 +12516,7 @@ static void pre_save(const struct px_mfunc *o, const struct cl *c)
     pre.nu = c->nu, pre.w = c->w;
     pre.m = pre_m;
     pre.f = o->f;
-    pre_flags(pre.fl);
+    pre_flags(pre.fl, o->f);
 }
 static struct px_mfunc *pre_take(const struct px_module *m, const struct px_func *f)
 {
@@ -12522,7 +12525,7 @@ static struct px_mfunc *pre_take(const struct px_module *m, const struct px_func
     struct cl c;
     if (!pre_depth || !pre.o || pre.m != m || pre.f != f)
         return 0;
-    pre_flags(fl);
+    pre_flags(fl, f);
     if (memcmp(fl, pre.fl, sizeof fl))
         return 0;
     o = mf_dup(pre.o);
@@ -13483,19 +13486,78 @@ static void cl_rzprop(struct px_mfunc *o)
     free(zero);
 }
 
+/* (PX_PRECHECK: the same function - the instructions as text, their labels, branches and guards, the registers' kinds
+   and the packs) */
+static int mf_same(const struct px_mfunc *a, const struct px_mfunc *b)
+{
+    char la[PX_MTEXT + 80], lb[PX_MTEXT + 80];
+    int i;
+    if (getenv("PX_PRECHECKLOG"))
+        fprintf(stderr, "precheck: ni %d %d nv %d %d npack %d %d nlab %d %d frame %ld %ld vkind %d\n", a->ni, b->ni, a->nv, b->nv, a->npack, b->npack,
+                a->nlab, b->nlab, a->frame, b->frame, a->nv == b->nv ? memcmp(a->vkind, b->vkind, (size_t)a->nv) : -9);
+    if (a->ni != b->ni || a->nv != b->nv || a->npack != b->npack || a->nlab != b->nlab || a->frame != b->frame ||
+        a->uses_desc != b->uses_desc || a->nselur != b->nselur || memcmp(a->selur, b->selur, sizeof a->selur) ||
+        memcmp(a->vkind, b->vkind, (size_t)a->nv))
+        return 0;
+    for (i = 0; i < a->npack; i++) {   /* (a pack's v past its n is not set) */
+        int k;
+        if (a->pack[i].g != b->pack[i].g || a->pack[i].n != b->pack[i].n)
+            return 0;
+        for (k = 0; k < a->pack[i].n && k < 4; k++)
+            if (a->pack[i].v[k] != b->pack[i].v[k])
+                return 0;
+    }
+    for (i = 0; i < a->ni; i++) {
+        const struct px_minsn *x = &a->i[i], *y = &b->i[i];
+        int k;
+        if (x->label != y->label || x->target != y->target || x->fall != y->fall || x->stmt != y->stmt || x->nop != y->nop) {
+            if (getenv("PX_PRECHECKLOG"))
+                fprintf(stderr, "precheck: %d: label %d %d target %d %d stmt %d %d nop %d %d\n", i, x->label, y->label, x->target, y->target, x->stmt, y->stmt, x->nop, y->nop);
+            return 0;
+        }
+        for (k = 0; k < x->nop; k++)
+            if (x->op[k].def != y->op[k].def)
+                return 0;
+        px_mprint(a, x, la);
+        px_mprint(b, y, lb);
+        if (strcmp(la, lb)) {
+            if (getenv("PX_PRECHECKLOG"))
+                fprintf(stderr, "precheck: %d: %s | %s\n", i, la, lb);
+            return 0;
+        }
+    }
+    return 1;
+}
+static struct px_mfunc *px_isel_full(const struct px_module *m, const struct px_func *f, const char **err);
+
 struct px_mfunc *px_isel(const struct px_module *m, const struct px_func *f, const char **err)
+{
+    px_isel_forget();
+    px_isel_lsused = 0;
+    {
+        struct px_mfunc *o = pre_take(m, f);
+        if (o && getenv("PX_PRECHECK")) {
+            const int lsu = px_isel_lsused, nc = px_isel_ncoal;
+            struct px_mfunc *o2 = px_isel_full(m, f, err);
+            if (!o2 || !mf_same(o, o2)) {
+                fprintf(stderr, "px: %s: PX_PRECHECK: the selection resumed after cleanup differs from the one made in full\n", f->name);
+                abort();
+            }
+            px_mfree(o2);
+            px_isel_lsused = lsu, px_isel_ncoal = nc;
+        }
+        if (o)
+            return o;
+    }
+    return px_isel_full(m, f, err);
+}
+
+static struct px_mfunc *px_isel_full(const struct px_module *m, const struct px_func *f, const char **err)
 {
     static char errbuf[400];
     static struct is s;
     int i;
     long tot;
-    px_isel_forget();
-    px_isel_lsused = 0;
-    {
-        struct px_mfunc *o = pre_take(m, f);
-        if (o)
-            return o;
-    }
     pre_m = m;
     memset(&s, 0, sizeof s);
     s.selmax = getenv("PX_NOSELUR") ? 0 : 12;
