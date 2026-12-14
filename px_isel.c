@@ -7194,6 +7194,12 @@ static int cl_lsched(struct px_mfunc *o, const struct cl *c, int a, int b, const
     return mxr;
 }
 
+static int cmp_int_asc(const void *x, const void *y)
+{
+    int p = *(const int *)x, q = *(const int *)y;
+    return p < q ? -1 : p > q;
+}
+
 static void cl_reorder(struct px_mfunc *o, const struct cl *c)
 {
     int cl_latg = getenv("PX_LATG") ? atoi(getenv("PX_LATG")) : 20;
@@ -7228,6 +7234,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
     unsigned char *inlp = 0; /* (mode 4: the instruction is within a loop - from a label to a branch back to it) */
     unsigned char *far_ = 0, *msp = 0;
     int *cdnp = 0, *cdsh = 0, *cdsl = 0;
+    int *rdh = 0, *rdp = 0, *rdj = 0, caprd = 0, nofarld = getenv("PX_NOFARLD") != 0;
     /* (PX_LDREGS=n: a load from global memory, and what makes its address, goes ahead of its turn only while the
        registers alive stay within n - or within the most the stretch needs in the order it came, if more. 128 by
        default; 0: any number, as before. nwc's fp4 weight gradient kernels went from 72 to 110 registers and got
@@ -7511,8 +7518,26 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 for (k = 0; k <= c->nu; k++)
                     wby[k] = -1;
             }
+            /* (the readers of each unit after i, nearest first - rdh the first, a list in rdp - kept as i goes back: the
+               readers of what i writes are those of its units, and not a look at each of the 80 after it, or at the
+               whole stretch after a load: that search was 4% of own SASS's time) */
+            if (!rdh) {
+                rdh = (int *)malloc(((size_t)c->nu + 1) * sizeof(int));
+                for (k = 0; k <= c->nu; k++)
+                    rdh[k] = -1;
+            }
+            {
+                int nrd = 0;
+                for (i = a; i < b; i++)
+                    nrd += ru[i].n;
+                if (nrd + 1 > caprd) {
+                    caprd = 2 * nrd + 1;
+                    rdp = (int *)realloc(rdp, (size_t)caprd * 2 * sizeof(int));
+                    rdj = (int *)realloc(rdj, (size_t)caprd * sizeof(int));
+                }
+                nrd = 0;
             for (i = b - 1; i >= a; i--) {
-                int h = 1, nw = 0, odd = 0;
+                int h = 1, nw = 0, odd = 0, jlim = kind[i] == 2 && !nofarld ? b : i + 81 < b ? i + 81 : b, ncj = 0, q = 0;
                 e0[i] = ne;
                 wst++;
                 /* (what i writes marked in wby, so that a reader is found in one pass over j's units and not one for
@@ -7526,14 +7551,34 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                         else
                             odd = 1;
                     }
-                for (j = i + 1; nw && j < b && (j - i <= 80 || (kind[i] == 2 && !getenv("PX_NOFARLD"))); j++) {
+                if (nw && !odd) {
+                    for (k = 0; k < ru[i].n; k++)
+                        if (ru[i].d[k] & 2) {
+                            int p_;
+                            for (p_ = rdh[ru[i].u[k]]; p_ >= 0 && rdp[2 * p_] < jlim; p_ = rdp[2 * p_ + 1])
+                                rdj[ncj++] = rdp[2 * p_];
+                        }
+                    if (ncj > 32)
+                        qsort(rdj, (size_t)ncj, sizeof(int), cmp_int_asc);
+                    if (ncj > 1) {
+                        int x_, y_, z_;
+                        for (x_ = 1; x_ < ncj; x_++) {
+                            z_ = rdj[x_];
+                            for (y_ = x_; y_ > 0 && rdj[y_ - 1] > z_; y_--)
+                                rdj[y_] = rdj[y_ - 1];
+                            rdj[y_] = z_;
+                        }
+                        for (x_ = 1, y_ = 1; x_ < ncj; x_++)
+                            if (rdj[x_] != rdj[y_ - 1])
+                                rdj[y_++] = rdj[x_];
+                        ncj = y_;
+                    }
+                }
+                for (j = i + 1; nw && (odd ? j < jlim : q < ncj); j++) {
                     int x, y, hit = 0, w = 5, kd = 0;
                     if (!odd) {
-                        for (y = 0; y < ru[j].n; y++)
-                            if ((ru[j].d[y] & 1) && ru[j].u[y] >= 0 && ru[j].u[y] < c->nu && wby[ru[j].u[y]] == wst) {
-                                hit = 1;
-                                break;
-                            }
+                        j = rdj[q++];
+                        hit = 1;
                     } else
                         for (x = 0; x < ru[i].n && !hit; x++)
                             if (ru[i].d[x] & 2)
@@ -7574,6 +7619,17 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 hgt[i] = h;
                 if (ldhoist && msp[i] == 3)
                     far_[i] = 1;
+                for (k = 0; k < ru[i].n; k++)
+                    if ((ru[i].d[k] & 1) && ru[i].u[k] >= 0 && ru[i].u[k] < c->nu) {
+                        rdp[2 * nrd] = i;
+                        rdp[2 * nrd + 1] = rdh[ru[i].u[k]];
+                        rdh[ru[i].u[k]] = nrd++;
+                    }
+            }
+                for (i = a; i < b; i++)
+                    for (k = 0; k < ru[i].n; k++)
+                        if (ru[i].u[k] >= 0 && ru[i].u[k] < c->nu)
+                            rdh[ru[i].u[k]] = -1;
             }
             /* (e0[i] .. e0[i - 1] or ne for the first: the edges were made from the back) */
             /* (PX_SCHEDVTRY: the order is made for several reaches ahead - none, 3, 8, 20, 40 - and the one
@@ -7775,6 +7831,19 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             }
             continue;
         }
+        /* (cl_clash against each one before it not placed, as the clash graph's count of predecessors not placed: the
+           pairwise test was 4% of own SASS's time. Only where every unit is one the graph takes - all are) */
+        if (cdnp)
+            free(cdnp), free(cdsh), free(cdsl), cdnp = 0;
+        if (!getenv("PX_NOCLASHDAG")) {
+            int odd = 0, x;
+            for (i = a; i < b && !odd; i++)
+                for (x = 0; x < ru[i].n; x++)
+                    if (ru[i].u[x] < 0)
+                        odd = 1;
+            if (!odd)
+                cl_clashdag(ru, a, b, &cdnp, &cdsh, &cdsl);
+        }
         for (t = 0; t < n; t++) {
             int best = -1, mem1 = -1;
             while (lo < b && done[lo])
@@ -7788,9 +7857,12 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
                 int ok = 1;
                 if (done[i] || (kind[i] == 2 && i != mem1))
                     continue;
-                for (j = lo; j < i && ok; j++)
-                    if (!done[j] && cl_clash(&ru[j], &ru[i]))
-                        ok = 0;
+                if (cdnp)
+                    ok = !cdnp[i - a];
+                else
+                    for (j = lo; j < i && ok; j++)
+                        if (!done[j] && cl_clash(&ru[j], &ru[i]))
+                            ok = 0;
                 if (!ok)
                     continue;
                 if (best < 0 || (est[i] > t ? est[i] : t) < (est[best] > t ? est[best] : t))
@@ -7799,6 +7871,9 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
             if (best < 0)
                 best = lo;
             done[best] = 1;
+            if (cdnp)
+                for (k = cdsh[best - a]; k < cdsh[best - a + 1]; k++)
+                    cdnp[cdsl[k] - a]--;
             out[a + t] = o->i[best];
             /* (what reads its result should come 5 places later, 8 after a load) */
             for (i = lo; i < b && i - lo <= 80; i++)
@@ -7826,6 +7901,7 @@ static void cl_reorder(struct px_mfunc *o, const struct cl *c)
         fprintf(stderr, "reorder: stretches left as selected %d, with reach 3: %d, 8: %d, 20: %d, 40: %d\n", nwin[0], nwin[3], nwin[8], nwin[20], nwin[40]);
     free(lin);
     free(cdnp), free(cdsh), free(cdsl);
+    free(rdh), free(rdp), free(rdj);
     free(prem), free(plive), free(plv), free(pli), free(pcnt);
     free(lblk);
     free(liveo);
