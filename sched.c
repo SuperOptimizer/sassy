@@ -2141,7 +2141,8 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                        first's, so the first's full latency less the second's and one - not any_gap's 15: an FSEL that read
                        ISETP's predicate stalled 10 so that the next ISETP to write it was 15 behind the first, 40 FSELs
                        of a mask in qcf1c's attention backward where ptxas has 1. SASS_SCHED_NOWAWPURE) */
-                    if (g < 0 && isp && key >= 0 && q->key[i] >= 0 && ss_tab_keys[q->key[i]].pure && !kmma[q->key[i]] && !getenv("SASS_SCHED_NOWAWPURE")) {
+                    if (g < 0 && isp && key >= 0 && q->key[i] >= 0 && ss_tab_keys[q->key[i]].pure && !kmma[q->key[i]] && !getenv("SASS_SCHED_NOWAWPURE") &&
+                        (!getenv("SASS_SCHED_WAWPRED") || ru.def[u].kind == SASS_RK_P)) {
                         g = ss_tab_keys[q->key[i]].full - ss_tab_keys[key].full + 1;
                         if (g < 1) g = 1;
                     }
@@ -2274,7 +2275,7 @@ int ss_schedule(struct sp_func *f, long *nstalled)
                    free: who waits for that load would wait for this one too - QMMA waited 31 cycles for an LDS.U8 that
                    was read 40 instructions later, in qcf1c's attention backward, where ptxas took another barrier.
                    SASS_SCHED_NOSHFR: as before) */
-                fr = shl && !shg && (need[i] & 15) == 0 && shfr ? first_use(f, j, rus, ctls) : -1;
+                fr = shl && !shg && (need[i] & 15) == 0 && shfr && !(getenv("SASS_SCHED_SHFRNOM") && !strncmp(sass_classes[in->cls].name, "LDSM", 4)) ? first_use(f, j, rus, ctls) : -1;
                 if (fr >= 0 && sh == &shw && shw >= 0 && shw_fr < fr) {
                     fb = 0;
                     while (fb < 6 && ((pending & ~w) | set | resv) >> fb & 1) fb++;
