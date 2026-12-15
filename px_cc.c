@@ -440,7 +440,7 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
                     : "fewer values alive at once per thread: a smaller tile per thread, less unrolling, or loads issued "
                     "nearer their use");
     if (raok && px_isel_lsused && nls3 >= 0 && nreg3 > 0 && !getenv("PX_LS_NOSTEP") &&
-        (px_nlocal(o) > nls3 || px_blocks(thr3, o->nregs) < px_blocks(thr3, nreg3))) {
+        (px_nlocal(o) > nls3 || (getenv("PX_LS_STEPOCC") && px_blocks(thr3, o->nregs) < px_blocks(thr3, nreg3)))) {
         /* (the list order spills where order 3 did not, or runs fewer blocks at once: made again with its limit
            lower by 16 registers at a time, down to half order 3's count, and the first that fits as order 3 does -
            no more frame accesses, as many blocks - is the list order; px_compile1's weighing then picks between
@@ -448,7 +448,9 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
            more than it counted: nwc's fp8 attention backward reached 251 of 253 in its 502-instruction stretch
            and spilled 24, so the whole order went back to order 3 (PX_LS_MARGIN=40 alone: 48.6 -> 44.0 ms on an
            RTX 5060 Ti); the pv-split forward, 136 registers for 126, ran one block where order 3 ran two.
-           PX_LS_NOSTEP: not; PX_LSLOG: the tries) */
+           Only where it spilled: where it ran fewer blocks (PX_LS_STEPOCC=1: there too), the squeezed order won
+           px_compile1's weighing and lost on the device - M3's 13829x6912x480 GEMM, 164 registers for 3 blocks,
+           2.37 -> 2.62 ms on an RTX 5060 Ti. PX_LS_NOSTEP: not; PX_LSLOG: the tries) */
         int cut, lo = nreg3;
         for (cut = 16; px_ra_limit(f) - cut >= lo / 2 && cut <= 160; cut += 16) {
             struct px_mfunc *o2;
@@ -471,8 +473,10 @@ static int px_compile1d(const struct px_module *m, const struct px_func *f, stru
             }
             px_mfree(o2);
         }
-        if (px_nlocal(o) > nls3 || px_blocks(thr3, o->nregs) < px_blocks(thr3, nreg3))
-            px_isel_lscut = 0;
+        /* (the limit back for whatever is made after: order 3's stretches that use the list scheduler, px_compile1's
+           order 3, the retries; left lower, it changed kernels whose list order was not taken - two of M3's GEMMs 6-11%
+           slower) */
+        px_isel_lscut = 0;
     }
     if (raok && px_isel_lsused && nls3 >= 0 && px_nlocal(o) > nls3 && perf_remark_on())
         perf_remark(f->name, "sass-list-order-spills", -1, 0,
