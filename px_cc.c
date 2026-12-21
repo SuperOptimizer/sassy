@@ -1052,7 +1052,7 @@ static int px_compile0(const struct px_module *m, const struct px_func *f, struc
     double w1;
     px_ra_noregion = 0;
     r = px_compile2(m, f, out, err);
-    if (!r || !out->frame || getenv("PX_NOREGIONTRY") || getenv("PX_NOREGION") || px_fast())
+    if (!r || !out->frame || getenv("PX_NOREGIONTRY") || getenv("PX_NOREGION") || (px_fast() && !getenv("PX_REGIONFAST")))
         return r;
     w1 = cc_wfr, n1 = out->nregs;
     px_ra_noregion = 1;

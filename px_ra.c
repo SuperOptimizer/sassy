@@ -3705,6 +3705,11 @@ static void ra_ldlup(struct px_mfunc *o)
    run was given up) */
 static int ra_umdcheap, ra_umdframe;
 
+/* (ra_ufno: values written once that are the same for every thread but are not cheap - the last run gave them a place in
+   the frame, no uniform register being left; ra_ufseen: those the run being made gave so, when ra_ufcollect. See px_ra0) */
+static unsigned char *ra_ufno, *ra_ufseen;
+static int ra_nufno, ra_nufseen, ra_ufcollect, ra_ufcount;
+
 /* A store to a place in the frame that a later store in the same straight line overwrites whole, with nothing
    between that reads the frame there (nor a label, a branch, a call or a load from the frame by another base),
    goes: "MOV t, 0x7f; STL [s], t; @P0 LDG t; STL [s], t" stored the default and then what the guard left in t,
@@ -4281,6 +4286,12 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
     unsigned char urused[80];
     memset(urused, 0, sizeof urused);
     ra_umdframe = 0;
+    if (ra_ufcollect) {
+        free(ra_ufseen);
+        ra_ufseen = (unsigned char *)calloc((size_t)o->nv + 1, 1);
+        ra_nufseen = o->nv;
+        ra_ufcount = 0;
+    }
     o->phys = 0;
     sync_points(o);
     unif = uniform(o);
@@ -4290,7 +4301,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
         unsigned char *ch_ = (unsigned char *)calloc((size_t)nunif + 1, 1);
         int v_;
         for (v_ = 0; v_ < nunif; v_++)
-            ch_[v_] = (unsigned char)(((ra_umdcheap ? unif[v_] != 0 : unif[v_] == 1) && !getenv("PX_NOUR")) || (b0[v_] >= 0 && !getenv("PX_NOLDCR"))); /* (not what is written more than once: a loop's counter would go first) */
+            ch_[v_] = (unsigned char)(((ra_umdcheap ? unif[v_] != 0 : unif[v_] == 1) && !getenv("PX_NOUR") && !(v_ < ra_nufno && ra_ufno[v_])) || (b0[v_] >= 0 && !getenv("PX_NOLDCR"))); /* (not what is written more than once: a loop's counter would go first) */
         cheap = ch_;
         ra_cheap = ch_;
         ra_ncheap = nunif;
@@ -4488,6 +4499,8 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                     if (o->i[j].text[0])
                         fprintf(stderr, "L %ld %.12s\n", o->i[j].stmt >= 0 && o->i[j].stmt < o->f->nst ? o->f->st[o->i[j].stmt].line : -1L, o->i[j].text);
             o->frame = (top + 15) / 16 * 16;
+            if (getenv("PX_SPILLLOG"))
+                fprintf(stderr, "spill: done: %d instructions, frame %ld, %d registers\n", o->ni, o->frame, o->nregs);
             if (getenv("PX_RACHECK"))
                 ra_check(o);
             free(b0);
@@ -4560,7 +4573,15 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
             slot[vict[x]] = top;
             top += sz;
         }
-        (void)ra_region(o, vict, nvict, slot); /* (before ra_remat, which adds instructions: ra_over is by place) */
+        if (ra_ufcollect && ra_ufseen)
+            for (x = 0; x < nvict; x++)
+                if (vict[x] < nunif && vict[x] < ra_nufseen && unif[vict[x]] == 1 && cheap[vict[x]] && b0[vict[x]] < 0 && slot[vict[x]] >= 0 &&
+                    slot[vict[x]] < LDC_BASE && !ra_ufseen[vict[x]])
+                    ra_ufseen[vict[x]] = 1, ra_ufcount++;
+        if (ra_region(o, vict, nvict, slot) && getenv("PX_REGKEEP")) /* (before ra_remat, which adds instructions: ra_over is by place) */
+            for (x = 0; x < nvict; x++) /* (what a region spill took out stays out of the frame elsewhere: PX_REGKEEP) */
+                if (slot[vict[x]] == -1 && vict[x] < nns)
+                    nospill[vict[x]] = 1;
         nvict = ra_remat(o, vict, nvict, slot, nv0, &capv);
         if (ra_umdcheap == 1) {
             for (x = 0; x < nvict; x++)
@@ -4589,7 +4610,7 @@ static int ra_run(struct px_mfunc *o, const char **err, int ncache)
                             } else
                                 nu_++;
                         }
-                fprintf(stderr, "spill v%d %d defs %d uses first %d: %.40s\n", vict[x], nd_, nu_, fd, fd >= 0 ? o->i[fd].text : "");
+                fprintf(stderr, "spill r%d v%d %d defs %d uses first %d slot %lx unif %d: %.40s\n", round, vict[x], nd_, nu_, fd, slot[vict[x]], vict[x] < nunif ? unif[vict[x]] : -1, fd >= 0 ? o->i[fd].text : "");
             }
         /* every instruction that names one: a register of its own, loaded before and stored after */
         ni = (struct px_minsn *)malloc(((size_t)o->ni * 3 + 16) * sizeof *ni);
@@ -5285,7 +5306,7 @@ int px_ra(struct px_mfunc *o, const char **err)
     return r;
 }
 
-static int px_ra0(struct px_mfunc *o, const char **err)
+static int px_ra0c(struct px_mfunc *o, const char **err)
 {
     int ni0 = o->ni, nv0 = o->nv, r;
     long frame0 = o->frame;
@@ -5341,6 +5362,79 @@ static int px_ra0(struct px_mfunc *o, const char **err)
     o->frame = frame0;
     free(k0);
     return px_ra1(o, err);
+}
+
+/* (how many loads and stores of the frame the instructions have) */
+static int ra_nframeops(const struct px_mfunc *o)
+{
+    int i, n = 0;
+    for (i = 0; i < o->ni; i++)
+        if (!strncmp(o->i[i].text, "LDL", 3) || !strncmp(o->i[i].text, "STL", 3))
+            n++;
+    return n;
+}
+
+/* A value the same for every thread goes out of the machine's registers first, as cheap (RA_CHEAP), on the
+   promise of a uniform register; where those are all taken it gets a place in the frame instead, and is loaded
+   at each read as any other, after it took the place of one that would have stayed. With block indices seen
+   as uniform (PX_UHALF), q1c30 (a map reduction, 62 registers) had 15 loads from the frame for 1. Where that
+   happens the registers are given once more with those counted as any other, and the second is kept if it
+   loads and stores the frame no more often. PX_UFR=1 (default off); PX_UFRLOG. */
+static int px_ra0(struct px_mfunc *o, const char **err)
+{
+    int ni0 = o->ni, nv0 = o->nv, r, n1, n2, nseen, nf1;
+    long frame0 = o->frame, fr1;
+    struct px_minsn *i0;
+    unsigned char *k0, *seen;
+    const char *e1;
+    if (!getenv("PX_UFR") || atoi(getenv("PX_UFR")) <= 0 || ra_ufcollect)
+        return px_ra0c(o, err);
+    i0 = (struct px_minsn *)malloc(((size_t)ni0 + 1) * sizeof *i0);
+    k0 = (unsigned char *)malloc((size_t)nv0 + 1);
+    memcpy(i0, o->i, (size_t)ni0 * sizeof *i0);
+    memcpy(k0, o->vkind, (size_t)nv0);
+    ra_ufcollect = 1;
+    free(ra_ufseen);
+    ra_ufseen = 0, ra_nufseen = 0, ra_ufcount = 0;
+    r = px_ra0c(o, err);
+    ra_ufcollect = 0;
+    nseen = ra_ufcount;
+    if (!r || !nseen || !ra_ufseen) {
+        free(i0), free(k0);
+        return r;
+    }
+    seen = ra_ufseen, n1 = ra_nufseen;
+    ra_ufseen = 0, ra_nufseen = 0;
+    fr1 = o->frame, nf1 = ra_nframeops(o), e1 = *err;
+#define UFR_RESTORE()                                                                                                                    \
+    do {                                                                                                                                 \
+        free(o->i);                                                                                                                      \
+        free(o->phys);                                                                                                                   \
+        o->phys = 0;                                                                                                                     \
+        o->i = (struct px_minsn *)malloc(((size_t)ni0 + 1) * sizeof *i0);                                                                \
+        memcpy(o->i, i0, (size_t)ni0 * sizeof *i0);                                                                                      \
+        o->ni = ni0;                                                                                                                     \
+        o->vkind = (unsigned char *)realloc(o->vkind, (size_t)nv0 + 1);                                                                  \
+        memcpy(o->vkind, k0, (size_t)nv0);                                                                                               \
+        o->nv = nv0;                                                                                                                     \
+        o->frame = frame0;                                                                                                               \
+    } while (0)
+    UFR_RESTORE();
+    ra_ufno = seen, ra_nufno = n1;
+    r = px_ra0c(o, err);
+    ra_ufno = 0, ra_nufno = 0;
+    n2 = r ? ra_nframeops(o) : -1;
+    if (getenv("PX_UFRLOG"))
+        fprintf(stderr, "ufr: %s: %d uniform values went to the frame (%d frame ops, frame %ld); counted as any other: %d frame ops, frame %ld: %s\n",
+                o->f ? o->f->name : "?", nseen, nf1, fr1, n2, r ? o->frame : -1L, r && n2 <= nf1 ? "kept" : "the first");
+    if (!r || n2 > nf1) {
+        UFR_RESTORE();
+        *err = e1;
+        r = px_ra0c(o, err);
+    }
+#undef UFR_RESTORE
+    free(seen), free(i0), free(k0);
+    return r;
 }
 
 /* (a decimal int at b, as sprintf's "%d": this runs for every instruction many times over - sprintf was a tenth of own
