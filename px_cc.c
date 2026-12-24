@@ -306,11 +306,15 @@ static int px_compile1p(const struct px_module *m, const struct px_func *f, stru
    weighs less than PX_TIGHTPICK percent (95) of the best so far. That loop alone looks at the instructions and not at
    their stalls: the ink net's 32x64x16777216 GEMM went from 216 registers to 168 for a block its launch did not have,
    9.9 -> 30.0 ms. PX_NOTIGHTPICK: not; not above PX_TIGHTMAX instructions (20000). */
+static struct { /* what a kernel's first px_compile1t kept (0 neither, 1 one block more, 2 fewer registers) */
+    char name[128];
+    int n, sm, env, kept;
+} k1_t;
 static int px_compile1t(const struct px_module *m, const struct px_func *f, struct px_code *out, const char **err)
 {
     struct px_code c2;
     const char *e2 = 0;
-    int r = px_compile1p(m, f, out, err), w, ldl, s2r, order3;
+    int r = px_compile1p(m, f, out, err), w, ldl, s2r, order3, seen;
     const int pick = getenv("PX_TIGHTPICK") ? atoi(getenv("PX_TIGHTPICK")) : 95;
     const int most = getenv("PX_TIGHTMAX") ? atoi(getenv("PX_TIGHTMAX")) : 20000;
     double k1, k2, wfr;
@@ -320,9 +324,25 @@ static int px_compile1t(const struct px_module *m, const struct px_func *f, stru
     /* (four blocks fit already, the most px_pickcost counts: nothing to win) */
     if (65536 / ((((long)f->maxntid[0] * (f->maxntid[1] ? f->maxntid[1] : 1) * (f->maxntid[2] ? f->maxntid[2] : 1) + 63) / 64 * 64) * ((out->nregs + 2 + 7) / 8 * 8)) >= 4)
         return r;
+    /* (not a kernel with a tensor product: its blocks share the unit they wait for, which px_pickcost's division by them
+       does not know. nwc's bf16 dconv 32x32 at 192^3: 76 registers and three blocks weighed 7% less than 124 and two, and
+       took 10.8 ms for 8.3; for an fp8 or fp4 one px_compile1d makes neither try) */
+    for (w = 0; w < f->nst; w++)
+        if (f->st[w].name && !strncmp(f->st[w].name, "mma.", 4))
+            return r;
+    /* (px_compile_in makes a kernel two to eleven times: decided at the first, only the kind kept then is made after) */
+    seen = k1_t.name[0] && !strncmp(k1_t.name, f->name, sizeof k1_t.name - 1) && k1_t.n == f->nst && k1_t.sm == sass_sm && k1_t.env == px_env_gen;
+    if (!seen) {
+        memset(k1_t.name, 0, sizeof k1_t.name);
+        strncpy(k1_t.name, f->name, sizeof k1_t.name - 1);
+        k1_t.n = f->nst, k1_t.sm = sass_sm, k1_t.env = px_env_gen, k1_t.kept = 0;
+    } else if (!k1_t.kept)
+        return r;
     k1 = k1_in && k1_in == (const void *)out->in && k1_n == out->n && k1_f == f ? k1_cost : px_pickcost(f, out);
     ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr, order3 = k1_order3;
     for (w = 1; w >= 0; w--) {
+        if (seen && k1_t.kept != w + 1)
+            continue;
         px_cc_tight = most, px_cc_notb = w, px_cc_force3 = order3;
         r = px_compile1c(m, f, &c2, &e2);
         px_cc_tight = px_cc_notb = px_cc_force3 = 0;
@@ -337,6 +357,8 @@ static int px_compile1t(const struct px_module *m, const struct px_func *f, stru
             *out = c2;
             k1 = k2;
             ldl = cc_ldl, s2r = cc_s2r, wfr = cc_wfr;
+            if (!seen)
+                k1_t.kept = w + 1;
         } else
             px_code_free(&c2);
     }
