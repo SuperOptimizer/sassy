@@ -2,7 +2,7 @@
 
 `sass/` writes the code of a kernel itself for sm_120 (docs/sass-sm120.md). The same code generator writes it for
 Ampere and Ada: px (isel, register allocation, scheduling) is shared, and what differs per machine is data: the
-instruction table (`sasstab.c` / `sasstab89.c`), the scheduler's table (`schedtab.c` / `schedtab89.c`), the ABI
+instruction table (`sasstab.c` / `sasstab89.c`), the scheduler's table (`schedtab.c` / `schedtab86.c`), the ABI
 (where bank 0 has what), and a translation of the few instructions sm_120 has and these machines do not
 (`px_sm8x.c`). `sass_set_sm(sm)` (sass.h) selects the machine; the run time takes it from the device
 (`cuda/hw/sass.c`: compute capability 8.0, 8.6, 8.7, 8.9, 12.x; anything else is refused by name). sm_120's output is
@@ -169,8 +169,31 @@ only) on both, own SASS the default as on sm_120.
 tabmax.py's merge kept the largest of three machines' distances: 49 counted keys came out above sm_120's full latency
 (LEA 12 against 5, FSEL 13 against 6, IMAD.HI 14 against 5) on the same 4-cycle pipes, and 3181 read pairs sm_120's
 table has were missing (each such pair waits the producer's full latency, or 15). gen/tab89cap.py caps those keys and
-their read pairs at sm_120's and adds the pairs; the result is schedtab86.c (sm_80 / sm_86 / sm_87). sm_89 keeps
-schedtab89.c until an Ada GPU has run nwc's suite with it. On the RTX A4000: microc's GPU tests 72 of 72, nwc's suite 116
+their read pairs at sm_120's and adds the pairs; the result is schedtab86.c, which sm_80, sm_86,
+sm_87 and (since 1aa893f) sm_89 use; schedtab89.c is only what the generators start from. On the RTX A4000: microc's GPU tests 72 of 72, nwc's suite 116
 of 119 in def / fp8 / mx4 / graphopt; winding infer bf16 1703 -> 1562 ms (ptxas 1243), fp8 2459 -> 2222 ms. Checked
 before landing: pxtool's cubins of nwc's dconv kernel for sm_89 and sm_120 are byte-identical to microc main's (only
 sm_86's differ), so the desk gate (sm_120, CPU) runs the same code as main's.
+
+## 9. An RTX 3090 and an RTX 4070 Ti Super with today's nwc (2026-12-26)
+
+mcc 6290473 (sassy af2c209), nwc's suite of 253 tests in def / fp8 / mx4 / graphopt on both: no kernel computed wrongly. What failed
+was the tests' own: a tolerance of 1e-5 against Ada's e4m3 mma, which rounds its sums (2.3e-5), a test that needs sm_120's
+block-scaled mma, one whose premise the graph rewrites undo on every machine (nwc 83431e8 mends the three), and tests that pass alone
+and failed with twelve processes at once, most of them for want of room in the card's 256 MB window. The 4070 Ti Super ran the suite a
+second time with nwc's new shapes for Ada (11aeb3a), and microc's GPU tests: 74 of 75, the one a fault of mcuda's on any card
+(printf under nvrm by default, microcuda 1f25a70).
+
+Multiply-adds a clock an SM of mma.sync m16n8k16 in registers alone, own SASS:
+
+| | sm_86, RTX 3090 | sm_89, RTX 4070 Ti Super | sm_120, RTX 5060 Ti |
+|---|---|---|---|
+| bf16, f32 sums | 253 | 254 | 253 |
+| f16, f32 sums | 243 | 243 | |
+| f16, f16 sums | 457 | 458 | 467 |
+
+So the tensor product itself runs at its full 256 on these machines too. What whole nets reach of their limit is in nwc's
+docs/internals.md, "Four cards, seven jobs".
+
+A kernel that needs more registers than there are (nwc's tuner tries such tiles) is refused here and goes to the driver's
+compiler. Where a machine has none (error 801), its launches return the error under MCUDA_LOAD_SOFT=1 and end the program without it.

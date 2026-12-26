@@ -58,7 +58,7 @@ struct ss_pair {
     unsigned short type;
     unsigned char gap;
 };
-/* the table in use (ss_tab): sm_120's (schedtab.c) by default, sm_80 / sm_86 / sm_89's (schedtab89.c),
+/* the table in use (ss_tab): sm_120's (schedtab.c) by default, sm_80 / sm_86 / sm_89's (schedtab86.c),
    sm_100 / sm_103's (schedtab103.c) */
 extern const struct ss_tkey *ss_tab_keys;
 extern int ss_tab_nkeys;

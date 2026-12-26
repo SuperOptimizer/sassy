@@ -1,6 +1,6 @@
 /* schedtab.c - what ptxas does between a producer and a reader, by instruction.
  * Written by `sasstool lat` from 781 cubins of ptxas (3397192 instructions); see sched.h. */
-/* (sm_80 / sm_86 / sm_87: schedtab89.c with what follows; sm_89 keeps schedtab89.c until the RTX 4070 Ti runs this)
+/* (sm_80, sm_86, sm_87 and, since 1aa893f, sm_89: schedtab89.c with what follows)
    (tab89cap.py: 49 keys and 431 read pairs at sm_120's latency, 3181 read pairs of sm_120's added) */
 /* (tab89pure.py: 108 keys counted with sm_120's latency) */
 /* (tabaddmma.py: 21 keys, 1496 pairs of tensor products added) */
